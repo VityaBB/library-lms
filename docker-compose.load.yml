@@ -1,0 +1,14 @@
+# Оверрайд только для нагрузочного smoke-теста T6.7 (scripts/load-smoke.mjs).
+# Временно поднимает лимиты запросов, чтобы измерять производительность API,
+# а не срабатывание rate limiter. Обычный запуск: docker compose up -d.
+# Запуск с нагрузочным профилем:
+#   docker compose -f docker-compose.yml -f docker-compose.load.yml up -d server client
+#   npm run load-smoke
+#   docker compose up -d server client   # вернуть штатные лимиты
+services:
+  server:
+    environment:
+      RATE_LIMIT_GLOBAL_MAX: '10000000'
+      RATE_LIMIT_LOGIN_MAX: '1000'
+      RATE_LIMIT_REGISTER_MAX: '1000'
+      RATE_LIMIT_REFRESH_MAX: '10000000'

@@ -1,0 +1,67 @@
+name: library-lms
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-library}
+      POSTGRES_USER: ${POSTGRES_USER:-library_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # При первом создании тома создаёт отдельную БД library_test для интеграционных тестов
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      # Только loopback-интерфейс хоста: нужен для локального запуска сервера, тестов и отладки
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-library_app} -d ${POSTGRES_DB:-library}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  server:
+    build:
+      context: ./server
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-library_app}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-library}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      MIGRATIONS_DIR: /app/migrations
+      RATE_LIMIT_GLOBAL_MAX: ${RATE_LIMIT_GLOBAL_MAX:-300}
+      RATE_LIMIT_LOGIN_MAX: ${RATE_LIMIT_LOGIN_MAX:-10}
+      RATE_LIMIT_REGISTER_MAX: ${RATE_LIMIT_REGISTER_MAX:-5}
+      RATE_LIMIT_REFRESH_MAX: ${RATE_LIMIT_REFRESH_MAX:-30}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@library.local}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-bubich1234}
+      SEED_ADMIN_FULL_NAME: ${SEED_ADMIN_FULL_NAME:-Администратор библиотеки}
+    depends_on:
+      db:
+        condition: service_healthy
+    # Для отладки API с хоста можно раскомментировать:
+    # ports:
+    #   - "127.0.0.1:4000:4000"
+
+  client:
+    build:
+      context: ./client
+      args:
+        VITE_API_URL: /api
+    restart: unless-stopped
+    ports:
+      - '${CLIENT_PORT:-8080}:80'
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  pgdata:

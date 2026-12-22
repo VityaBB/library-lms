@@ -1,0 +1,148 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.header {
+  background: var(--color-primary);
+  color: var(--color-primary-contrast);
+  box-shadow: var(--shadow-sm);
+}
+
+.headerInner,
+.footerInner,
+.main {
+  width: min(100% - 2 * var(--space-4), var(--container-width));
+  margin-inline: auto;
+}
+
+.headerInner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: inherit;
+  font-family: var(--font-family-serif);
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+}
+
+.brandMark {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-contrast);
+  color: var(--color-primary);
+  font-family: var(--font-family-base);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.navLink {
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  color: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.navLink:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.navLinkActive {
+  background: var(--color-primary-contrast);
+  color: var(--color-primary);
+}
+
+.registerLink {
+  padding: 0.4rem 0.85rem;
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  color: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.registerLink:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.userName {
+  max-width: 220px;
+  overflow: hidden;
+  color: rgb(255 255 255 / 88%);
+  font-size: 0.9rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logoutButton {
+  padding: 0.4rem 0.8rem;
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.logoutButton:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.main {
+  flex: 1;
+  padding-block: var(--space-6);
+}
+
+.footer {
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.footerInner {
+  padding-block: var(--space-4);
+}
+
+@media (max-width: 720px) {
+  .headerInner {
+    align-items: flex-start;
+  }
+
+  .nav {
+    width: 100%;
+  }
+
+  .userName {
+    max-width: 100%;
+  }
+}

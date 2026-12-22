@@ -1,0 +1,72 @@
+# План и матрица тестирования
+
+- **Версия:** 0.1.0 (M0–M6)
+- **Область:** backend API, SPA, E2E в реальном Docker-стеке, безопасность и нагрузочная проверка
+
+## 1. Уровни и инструменты
+
+| Уровень               | Инструменты                                                                   | Где                                                                                                                                                                          | Команда                                                                      |
+| --------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Unit (backend)        | Vitest 5                                                                      | `server/src/tests/unit/*.test.ts`: password (argon2id), tokens (JWT/refresh hash), rateLimit                                                                                 | `npm --prefix server run test`                                               |
+| Integration (backend) | Vitest + Supertest + PostgreSQL `library_test`                                | `server/src/tests/*.test.ts`: auth, users, authors-genres, books-copies, loans (включая конкурентную выдачу), reservations-reports, health, seed                             | `npm --prefix server run test` (нужна БД: `docker compose up -d db`)         |
+| Component/UI (client) | Vitest + jsdom + React Testing Library + MSW 3                                | `client/src/test/*.test.tsx`: auth, routing, catalog, book-details, reader-cabinet, admin-dashboard, admin-books, admin-refs, admin-readers, admin-loans, admin-reservations | `npm --prefix client run test` (БД не нужна)                                 |
+| E2E                   | Playwright 1.66 (Chromium)                                                    | `e2e/tests/*.spec.ts` против `docker compose` (nginx + API + PostgreSQL)                                                                                                     | `npm --prefix e2e test`                                                      |
+| Безопасность          | code review + `npm audit` + ручные проверки                                   | `docs/security-audit.md`                                                                                                                                                     | `npm audit --audit-level=high` в root/server/client/e2e                      |
+| Производительность    | autocannon 9 + `scripts/load-smoke.mjs` + `EXPLAIN ANALYZE`                   | `docs/performance.md`, `scripts/explain-key-queries.sql`                                                                                                                     | `npm run load-smoke` (см. `docs/performance.md`)                             |
+| Статический анализ    | TypeScript strict, ESLint (`--max-warnings=0`), Prettier, `vite build`, `tsc` | все пакеты                                                                                                                                                                   | `npm run lint`, `npm run typecheck`, `npm run build`, `npm run format:check` |
+
+## 2. Матрица покрытия требований
+
+| Требование / сценарий                                                                       | Backend-тесты                                                                    | Client-тесты                                                                  | E2E                                                            |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Регистрация, вход, refresh-ротация, reuse detection, logout, блокировка                     | `auth.test.ts`, `users.test.ts`                                                  | `auth.test.tsx`                                                               | `auth.spec.ts` (регистрация → вход)                            |
+| RBAC: читатель не допущен в админку; админские маршруты                                     | `auth.test.ts`, `users.test.ts`, `loans.test.ts`, `reservations-reports.test.ts` | `routing.test.tsx`, `auth.test.tsx`                                           | `auth.spec.ts` (403)                                           |
+| Владение (IDOR): чужие выдачи/брони/профиль                                                 | `loans.test.ts`, `reservations-reports.test.ts`, `users.test.ts`                 | `reader-cabinet.test.tsx`                                                     | —                                                              |
+| Каталог: поиск, фильтры, сортировка, пагинация, ISBN, жанры                                 | `books-copies.test.ts`, `authors-genres.test.ts`                                 | `catalog.test.tsx`, `admin-books.test.tsx`                                    | `auth.spec.ts`, `catalog-reservation.spec.ts`                  |
+| Карточка книги и бронирование (0 доступных экземпляров)                                     | `reservations-reports.test.ts`                                                   | `book-details.test.tsx`                                                       | `auth.spec.ts`, `catalog-reservation.spec.ts`                  |
+| Брони: 7 дней, ленивое истечение, автозакрытие при выдаче, отмена, `readyForPickup`         | `reservations-reports.test.ts`                                                   | `reader-cabinet.test.tsx`, `admin-reservations.test.tsx`                      | `catalog-reservation.spec.ts`, `overdue.spec.ts`               |
+| Выдача: транзакция, лимит 5, сроки, конкурентная выдача                                     | `loans.test.ts`                                                                  | `admin-loans.test.tsx`                                                        | `loans.spec.ts`                                                |
+| Возврат, продление (1 раз, 14 дней, запрет для просрочки/брони другим)                      | `loans.test.ts`, `reservations-reports.test.ts`                                  | `reader-cabinet.test.tsx`, `admin-loans.test.tsx`                             | `loans.spec.ts`, `overdue.spec.ts`                             |
+| Просрочка: вычисление `isOverdue`, фильтр, дашборд                                          | `loans.test.ts`, `reservations-reports.test.ts`                                  | `reader-cabinet.test.tsx`, `admin-dashboard.test.tsx`, `admin-loans.test.tsx` | `overdue.spec.ts` (дата через pg-фикстуру)                     |
+| Админ-панель: авторы, жанры, книги, экземпляры, читатели, выдачи, брони                     | `books-copies.test.ts`, `authors-genres.test.ts`, `users.test.ts`                | `admin-*.test.tsx`                                                            | `loans.spec.ts` (автор/книга/экземпляр/выдача/возврат/история) |
+| Отчёты: сводка, возвраты за месяц, активные брони                                           | `reservations-reports.test.ts`                                                   | `admin-dashboard.test.tsx`                                                    | `overdue.spec.ts` (счётчик просрочек)                          |
+| Демо-seed: объём, идемпотентность, отсутствие будущих возвратов                             | `seed.test.ts`                                                                   | —                                                                             | используется `globalSetup` + команда seed в CI                 |
+| Валидация, ошибки, health, requestId, rate limit                                            | `health.test.ts`, `auth.test.ts`, `rateLimit.test.ts`                            | `auth.test.tsx`, `catalog.test.tsx`                                           | —                                                              |
+| Docker/nginx: SPA fallback `/admin/books`, `/api/health`, immutable-кеш, security-заголовки | —                                                                                | —                                                                             | проверяется smoke-командами в CI/README (T6.3)                 |
+
+## 3. E2E-сценарии (Playwright)
+
+| Файл                                    | Сценарий                                                                                                    | Ключевые проверки                                                                                                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e/tests/auth.spec.ts`                | Регистрация читателя → вход → каталог → поиск → карточка книги → бронь → «Мои брони» → выход                | Форма регистрации/входа, URL/заголовки, toast, карточка брони                                                                                              |
+| `e2e/tests/auth.spec.ts`                | Читатель не попадает в админ-панель                                                                         | `/admin` и `/admin/books` → `/403`, ссылка «Панель» скрыта                                                                                                 |
+| `e2e/tests/catalog-reservation.spec.ts` | Гость ищет книгу и после входа возвращается к карточке (`from`)                                             | Редирект на `/login?from=...`, возврат на `/books/:id`, бронь                                                                                              |
+| `e2e/tests/catalog-reservation.spec.ts` | Бронь становится доступной после возврата и отменяется                                                      | Бейдж «Доступна к выдаче», текст об экземпляре, ConfirmDialog, пустое состояние                                                                            |
+| `e2e/tests/loans.spec.ts`               | Admin создаёт автора, книгу, экземпляр → выдаёт читателю → читатель продлевает → admin возвращает → история | UI-формы админки, модальное окно выдачи с поиском читателя/книги, `my-loan-card`, вкладки «Возвращённые»/«История»                                         |
+| `e2e/tests/overdue.spec.ts`             | Просрочка видна читателю и администратору, не продлевается, возврат открывает бронь                         | `pg`-фикстура сдвигает даты выдачи; бейдж «Просрочено», disabled-кнопка продления, дашборд, вкладка «Просроченные», `readyForPickup` у ожидающего читателя |
+
+**Изоляция и стабильность E2E:**
+
+- Каждый тест создаёт данные с уникальным суффиксом (`Date.now()+randomUUID`) через API-хелперы или UI; тесты не зависят от порядка запуска и могут идти parallel (`fullyParallel: true`).
+- `globalSetup` проверяет `/api/health`, один раз логинит начального администратора и сохраняет токен в `e2e/test-results/.admin-session.json`; тесты создают собственных админов/читателей с уникальными email, чтобы не исчерпывать login rate limit (10/15 мин на IP+email). При повторных локальных прогонах без пересоздания контейнера `server` (5 регистраций/час на IP) перезапустите `docker compose restart server` или пересоздайте стек.
+- Просрочка создаётся детерминированно через `pg`-фикстуру (`makeLoanOverdue`) в отдельной БД стенда (`E2E_DATABASE_URL`, по умолчанию `postgresql://library_app:...@127.0.0.1:5432/library`).
+- Нет `waitForTimeout`/`sleep`: используются `expect(locator)` с автоожиданием, роли/лейблы и `data-testid` (`book-card`, `my-loan-card`, `my-reservation-card`).
+- При падении сохраняются trace, screenshot и video (`e2e/test-results/`), HTML-отчёт — `e2e/playwright-report/`; в CI артефакты загружаются через `actions/upload-artifact`.
+
+## 4. CI (`.github/workflows/ci.yml`)
+
+| Job      | Что делает                                                                                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server` | PostgreSQL 16 service (`library_test`), `npm ci`, lint, typecheck, test (unit+integration), build                                                                                                             |
+| `client` | `npm ci`, lint, typecheck, test (Vitest+MSW), build                                                                                                                                                           |
+| `docker` | `cp .env.example .env`, `docker compose config --quiet`, `docker compose build` (multi-stage образы)                                                                                                          |
+| `e2e`    | `docker compose up -d --build --wait`, seed внутри контейнера, `npm ci` + `playwright install --with-deps chromium` в `e2e/`, typecheck + Playwright, артефакты при падении, `docker compose down -v` в конце |
+
+## 5. Критерии приёмки
+
+- `npm run lint`, `npm run typecheck`, `npm run build`, `npm run format:check` — без ошибок/предупреждений.
+- `npm run test`: сервер (unit + integration) и клиент (Vitest/RTL/MSW) — все тесты зелёные; серверные тесты идут на отдельной БД `library_test`.
+- E2E: 6/6 сценариев проходят в Chromium на чистом Docker-стеке (`docker compose up -d --build` + seed).
+- `npm audit --audit-level=high` — 0 high/critical во всех пакетах.
+- Нагрузочный smoke: p95 `GET /api/books`, `GET /api/loans`, `POST /api/loans` < 300 мс на демо-данных, 0 ошибок (см. `docs/performance.md`).
+- Чистый запуск по README: `cp .env.example .env` + `docker compose up --build -d` + seed → 3 сервиса healthy, SPA на `http://localhost:8080`, `/api/health` через nginx отвечает `ok`.

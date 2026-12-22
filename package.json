@@ -1,0 +1,41 @@
+{
+  "name": "library-lms",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Веб-приложение для управления библиотекой (курсовой проект)",
+  "scripts": {
+    "prepare": "husky",
+    "lint": "npm --prefix server run lint && npm --prefix client run lint",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "test": "npm --prefix server run test && npm --prefix client run test",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "format": "npm --prefix server run format && npm --prefix client run format",
+    "format:check": "npm --prefix server run format:check && npm --prefix client run format:check",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "e2e": "npm --prefix e2e test",
+    "e2e:typecheck": "npm --prefix e2e run typecheck",
+    "load-smoke": "node scripts/load-smoke.mjs"
+  },
+  "lint-staged": {
+    "server/**/*.{ts,tsx}": [
+      "node server/node_modules/eslint/bin/eslint.js --fix --config server/eslint.config.js --max-warnings=0",
+      "prettier --write"
+    ],
+    "client/**/*.{ts,tsx}": [
+      "node client/node_modules/eslint/bin/eslint.js --fix --config client/eslint.config.js --max-warnings=0",
+      "prettier --write"
+    ],
+    "*.{json,md,css,html,yml,yaml}": [
+      "prettier --write"
+    ]
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "autocannon": "^9.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^16.4.0",
+    "prettier": "^3.10.3"
+  }
+}

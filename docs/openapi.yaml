@@ -1,0 +1,2239 @@
+openapi: 3.1.0
+info:
+  title: Library LMS API
+  version: 1.0.0
+  summary: REST API веб-приложения для управления библиотекой
+  description: |
+    Контракт REST API веб-приложения для управления библиотекой (T1.4, этап M1).
+
+    Соглашения:
+    - Базовый префикс — `/api`, тела запросов и ответов — JSON (UTF-8), даты — ISO 8601 UTC.
+    - Успешный ответ со списком: `{ "data": [...], "meta": { "page", "limit", "total", "totalPages" } }`.
+    - Успешный ответ с одним объектом или результатом мутации: `{ "data": { ... } }`.
+    - Удаление, выход из сессии, смена пароля: `204 No Content` без тела.
+    - Ошибки: `{ "error": { "code", "message", "details": [{ "path", "message" }], "requestId" } }`.
+    - Авторизация: `Authorization: Bearer <accessToken>`; refresh-токен передаётся только в
+      httpOnly-cookie `refresh_token` (Path=/api/auth) и используется эндпоинтами `/auth/refresh` и `/auth/logout`.
+    - Пагинация: `page` ≥ 1, `limit` 1…100 (по умолчанию 20).
+    - Все суммы/счётчики — целые неотрицательные числа.
+  license:
+    name: Учебный курсовой проект (Educational course project)
+    identifier: LicenseRef-Educational
+
+servers:
+  - url: http://localhost:4000/api
+    description: Локальный сервер разработки
+  - url: /api
+    description: Same-origin через nginx в Docker
+
+security: []
+
+tags:
+  - name: system
+    description: Служебные эндпоинты
+  - name: auth
+    description: Аутентификация, сессии и cookies
+  - name: users
+    description: Профиль и управление пользователями (читателями)
+  - name: catalog
+    description: 'Каталог: книги, авторы, жанры'
+  - name: copies
+    description: Физические экземпляры книг
+  - name: circulation
+    description: Выдачи, возвраты, продление
+  - name: reservations
+    description: Бронирования и очередь
+  - name: reports
+    description: Сводные отчёты для администратора
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Проверка работоспособности сервера и БД
+      description: Выполняет `SELECT 1` к PostgreSQL. Используется healthcheck Docker.
+      security: []
+      responses:
+        '200':
+          description: Сервер и БД работают
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Регистрация читателя
+      description: Создаёт пользователя с ролью `reader`. Email нормализуется к нижнему регистру.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+      responses:
+        '201':
+          description: Читатель создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: EMAIL_ALREADY_EXISTS — email уже зарегистрирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Вход по email и паролю
+      description: |
+        Возвращает access-JWT в теле и устанавливает refresh-токен в httpOnly-cookie `refresh_token`.
+        Лимит: 10 попыток за 15 минут на IP+email.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginInput'
+      responses:
+        '200':
+          description: Успешный вход
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: UNAUTHORIZED — неверный email или пароль (единое сообщение)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: USER_BLOCKED — пользователь заблокирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshToken
+      summary: Обновление access-токена с ротацией refresh-токена
+      description: |
+        Читает cookie `refresh_token`, проверяет SHA-256 хеш в БД, отзывает старый токен и выдаёт новый
+        access-токен и новую refresh-cookie. Повторное использование отозванного токена отзывает все сессии пользователя.
+        Лимит: 30 запросов за 15 минут на IP.
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Новый access-токен и новая refresh-cookie
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessTokenEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: USER_BLOCKED — пользователь заблокирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Выход с отзывом текущего refresh-токена
+      description: Отзывает переданный refresh-токен (если есть) и очищает cookie. Операция идемпотентна.
+      security:
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Сессия завершена, cookie очищена
+          headers:
+            Set-Cookie:
+              description: 'refresh_token=; HttpOnly; Path=/api/auth; Max-Age=0; SameSite=Lax'
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /users/me:
+    get:
+      tags: [users]
+      operationId: getCurrentUser
+      summary: Текущий пользователь
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Профиль текущего пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags: [users]
+      operationId: updateCurrentUser
+      summary: Изменить свой профиль (ФИО, телефон)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMeInput'
+      responses:
+        '200':
+          description: Обновлённый профиль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /users/me/password:
+    post:
+      tags: [users]
+      operationId: changePassword
+      summary: Смена пароля
+      description: Проверяет текущий пароль и отзывает все refresh-токены, кроме текущего (если передан в cookie).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordInput'
+      responses:
+        '204':
+          description: Пароль изменён
+        '400':
+          description: VALIDATION_ERROR или INVALID_CURRENT_PASSWORD
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      summary: Список пользователей (только admin)
+      description: Поиск `q` по ФИО и email; фильтры `role`, `isActive`; сортировка `sort` (`createdAt` по умолчанию, направление `desc`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SearchQ'
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [reader, admin]
+        - name: isActive
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/UserSort'
+        - $ref: '#/components/parameters/Order'
+      responses:
+        '200':
+          description: Страница пользователей
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Создать пользователя (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserInput'
+      responses:
+        '201':
+          description: Пользователь создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: EMAIL_ALREADY_EXISTS — email уже зарегистрирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [users]
+      operationId: getUserById
+      summary: Карточка пользователя (только admin)
+      description: Возвращает профиль, счётчики и активные выдачи/брони пользователя.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Пользователь с активными выдачами и бронями
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDetailsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [users]
+      operationId: updateUser
+      summary: Изменить пользователя (только admin)
+      description: Изменение ФИО, телефона, активности, роли. Защита от самоблокировки и снятия последнего администратора.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserInput'
+      responses:
+        '200':
+          description: Обновлённый пользователь
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: CANNOT_BLOCK_SELF или LAST_ADMIN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /authors:
+    get:
+      tags: [catalog]
+      operationId: listAuthors
+      summary: Список авторов
+      description: Поиск `q` по имени и фамилии; сортировка `sort` (`lastName` по умолчанию, `asc`).
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SearchQ'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AuthorSort'
+        - $ref: '#/components/parameters/Order'
+      responses:
+        '200':
+          description: Страница авторов
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [catalog]
+      operationId: createAuthor
+      summary: Создать автора (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorInput'
+      responses:
+        '201':
+          description: Автор создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /authors/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [catalog]
+      operationId: getAuthorById
+      summary: Автор и его книги
+      security: []
+      responses:
+        '200':
+          description: Автор с перечнем книг
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorDetailsEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [catalog]
+      operationId: updateAuthor
+      summary: Обновить автора (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorInput'
+      responses:
+        '200':
+          description: Автор обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [catalog]
+      operationId: deleteAuthor
+      summary: Удалить автора (только admin)
+      description: Запрещено, если автор связан с книгами.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Автор удалён
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: AUTHOR_IN_USE — автор связан с книгами
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /genres:
+    get:
+      tags: [catalog]
+      operationId: listGenres
+      summary: Список жанров
+      description: Все жанры, отсортированные по названию.
+      security: []
+      responses:
+        '200':
+          description: Жанры
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenreListResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      tags: [catalog]
+      operationId: createGenre
+      summary: Создать жанр (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenreInput'
+      responses:
+        '201':
+          description: Жанр создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenreEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: GENRE_EXISTS — жанр с таким названием уже существует
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /genres/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    put:
+      tags: [catalog]
+      operationId: updateGenre
+      summary: Переименовать жанр (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenreInput'
+      responses:
+        '200':
+          description: Жанр обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenreEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: GENRE_EXISTS — жанр с таким названием уже существует
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [catalog]
+      operationId: deleteGenre
+      summary: Удалить жанр (только admin)
+      description: Запрещено, если жанр используется книгами.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Жанр удалён
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: GENRE_IN_USE — жанр используется книгами
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /books:
+    get:
+      tags: [catalog]
+      operationId: listBooks
+      summary: Каталог книг с поиском, фильтрами и пагинацией
+      description: |
+        Поиск `q` по названию, нормализованному ISBN и ФИО авторов (без учёта регистра).
+        Фильтры комбинируются по «И». `available=true` — есть хотя бы один доступный экземпляр.
+        Сортировка `sort` (по умолчанию `title`), направление `order` (по умолчанию `asc`).
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/SearchQ'
+        - name: genreId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: authorId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: available
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/BookSort'
+        - $ref: '#/components/parameters/Order'
+      responses:
+        '200':
+          description: Страница каталога
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [catalog]
+      operationId: createBook
+      summary: Создать книгу (только admin)
+      description: В транзакции создаёт книгу и связи `book_authors`. ISBN нормализуется (удаляются дефисы/пробелы, X — в верхний регистр).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookInput'
+      responses:
+        '201':
+          description: Книга создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookEnvelope'
+        '400':
+          description: VALIDATION_ERROR или INVALID_REFERENCE (автор/жанр не существует)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: BOOK_ISBN_EXISTS — ISBN уже используется
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /books/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [catalog]
+      operationId: getBookById
+      summary: Карточка книги
+      security: []
+      responses:
+        '200':
+          description: Книга с авторами и доступностью
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [catalog]
+      operationId: updateBook
+      summary: Обновить книгу (только admin)
+      description: Полное обновление карточки и связей `book_authors` в транзакции.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookInput'
+      responses:
+        '200':
+          description: Книга обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookEnvelope'
+        '400':
+          description: VALIDATION_ERROR или INVALID_REFERENCE (автор/жанр не существует)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: BOOK_ISBN_EXISTS — ISBN уже используется
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [catalog]
+      operationId: deleteBook
+      summary: Удалить книгу (только admin)
+      description: Запрещено при наличии истории выдач у экземпляров книги; иначе экземпляры и связи удаляются каскадно.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Книга удалена
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: BOOK_HAS_LOAN_HISTORY — у экземпляров есть история выдач
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /books/{bookId}/copies:
+    parameters:
+      - $ref: '#/components/parameters/BookId'
+    get:
+      tags: [copies]
+      operationId: listBookCopies
+      summary: Экземпляры книги (только admin)
+      description: Список экземпляров, отсортированный по инвентарному номеру.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Экземпляры книги
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopyListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [copies]
+      operationId: createBookCopy
+      summary: Добавить экземпляр книги (только admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopyInput'
+      responses:
+        '201':
+          description: Экземпляр добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopyEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: INVENTORY_NUMBER_EXISTS — инвентарный номер уже занят
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /copies/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      tags: [copies]
+      operationId: updateCopy
+      summary: Изменить экземпляр (только admin)
+      description: |
+        Позволяет изменить инвентарный номер, состояние и вручную переключить статус `available` ↔ `written_off`.
+        Для выданного экземпляра (`loaned`) ручная смена статуса запрещена (`409 COPY_IS_LOANED`).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopyUpdateInput'
+      responses:
+        '200':
+          description: Экземпляр обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CopyEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: INVENTORY_NUMBER_EXISTS или COPY_IS_LOANED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [copies]
+      operationId: deleteCopy
+      summary: Удалить экземпляр (только admin)
+      description: Запрещено для выданного экземпляра и экземпляра с историей выдач.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Экземпляр удалён
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: COPY_IS_LOANED или COPY_HAS_LOANS
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /loans:
+    get:
+      tags: [circulation]
+      operationId: listLoans
+      summary: Все выдачи (только admin)
+      description: |
+        Фильтр `status`: `active` — активные, `returned` — возвращённые, `overdue` — активные с `due_at < now()`.
+        `q` ищет по названию книги, инвентарному номеру, ФИО и email читателя.
+        Сортировка `sort` (по умолчанию `issuedAt`), направление `order` (по умолчанию `desc`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LoanStatusFilter'
+        - name: readerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: bookId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/SearchQ'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/LoanSort'
+        - $ref: '#/components/parameters/Order'
+      responses:
+        '200':
+          description: Страница выдач
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [circulation]
+      operationId: issueLoan
+      summary: Оформить выдачу экземпляра (только admin)
+      description: |
+        Атомарная операция с `SELECT … FOR UPDATE` по экземпляру. Проверяет: экземпляр `available`,
+        читатель активен и имеет роль `reader`, активных выдач < 5, срок возврата.
+        `dueAt` по умолчанию `now() + 14 дней`; если передан — в будущем и не позднее 60 дней от сейчас.
+        Активная бронь этого читателя на книгу закрывается (`fulfilled`).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoanInput'
+      responses:
+        '201':
+          description: Выдача оформлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanEnvelope'
+        '400':
+          description: VALIDATION_ERROR, INVALID_REFERENCE (не читатель) или INVALID_DUE_DATE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: COPY_NOT_AVAILABLE, READER_BLOCKED или LOAN_LIMIT_REACHED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /loans/my:
+    get:
+      tags: [circulation]
+      operationId: listMyLoans
+      summary: Свои выдачи текущего пользователя
+      description: Возвращает только выдачи текущего пользователя; фильтр `status` (`active`, `returned`, `overdue`). Сортировка — `issuedAt desc`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LoanStatusFilter'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Страница выдач текущего пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /loans/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [circulation]
+      operationId: getLoanById
+      summary: Выдача по идентификатору
+      description: Доступна администратору или читателю-владельцу выдачи; чужой ресурс — 403.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Выдача
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /loans/{id}/return:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [circulation]
+      operationId: returnLoan
+      summary: Вернуть экземпляр (только admin)
+      description: Закрывает активную выдачу (`returned_at`, `status = returned`) и освобождает экземпляр (`available`).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Выдача закрыта
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: LOAN_ALREADY_RETURNED — выдача уже возвращена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /loans/{id}/renew:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [circulation]
+      operationId: renewLoan
+      summary: Продлить выдачу (владелец или admin)
+      description: |
+        Увеличивает `dueAt` на 14 дней и устанавливает `renewedCount = 1`. Доступно только для активной
+        непросроченной непродлевавшейся выдачи при отсутствии активной брони других читателей на книгу.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Срок продлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoanEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: LOAN_OVERDUE, RENEW_LIMIT_REACHED, LOAN_ALREADY_RETURNED или BOOK_RESERVED_BY_OTHER
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations:
+    get:
+      tags: [reservations]
+      operationId: listReservations
+      summary: Очередь броней (только admin)
+      description: Список броней с фильтрами `bookId`, `status`; сортировка `createdAt asc` (внутри книги — порядок очереди).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: bookId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/ReservationStatusFilter'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Страница броней
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [reservations]
+      operationId: createReservation
+      summary: Забронировать книгу (только reader)
+      description: |
+        Доступно только читателю (`reader`), если у книги 0 доступных экземпляров, у читателя нет активной
+        выдачи и активной брони этой книги. Срок брони — 7 дней; просроченные брони получают статус `expired`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservationInput'
+      responses:
+        '201':
+          description: Бронь создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: FORBIDDEN или USER_BLOCKED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: RESERVATION_NOT_NEEDED, RESERVATION_EXISTS или BOOK_ALREADY_LOANED_BY_READER
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations/my:
+    get:
+      tags: [reservations]
+      operationId: listMyReservations
+      summary: Свои бронирования
+      description: Брони текущего пользователя; фильтр `status`; сортировка `createdAt desc`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReservationStatusFilter'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Страница броней текущего пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /reservations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    delete:
+      tags: [reservations]
+      operationId: cancelReservation
+      summary: Отменить активную бронь (владелец или admin)
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Бронь отменена
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: RESERVATION_NOT_ACTIVE — бронь уже не активна
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reports/summary:
+    get:
+      tags: [reports]
+      operationId: getReportSummary
+      summary: Сводные метрики дашборда (только admin)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Сводка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Access-JWT (HS256, 15 минут) в заголовке `Authorization: Bearer <token>`'
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: Opaque refresh-токен (7 дней) в httpOnly-cookie с Path=/api/auth
+
+  headers:
+    SetRefreshCookie:
+      description: 'refresh_token=<opaque>; HttpOnly; Path=/api/auth; SameSite=Lax; Secure (production); Max-Age=604800'
+      schema:
+        type: string
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Идентификатор ресурса (UUID)
+      schema:
+        type: string
+        format: uuid
+    BookId:
+      name: bookId
+      in: path
+      required: true
+      description: Идентификатор книги (UUID)
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      description: Номер страницы (начиная с 1)
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      description: Размер страницы (1…100)
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    SearchQ:
+      name: q
+      in: query
+      description: Поисковая строка (без учёта регистра)
+      schema:
+        type: string
+        maxLength: 100
+    Order:
+      name: order
+      in: query
+      description: Направление сортировки (`asc` или `desc`); значение по умолчанию указано в описании операции
+      schema:
+        type: string
+        enum: [asc, desc]
+    BookSort:
+      name: sort
+      in: query
+      description: Поле сортировки каталога (по умолчанию `title`)
+      schema:
+        type: string
+        enum: [title, publicationYear, createdAt]
+        default: title
+    AuthorSort:
+      name: sort
+      in: query
+      description: Поле сортировки авторов (по умолчанию `lastName`)
+      schema:
+        type: string
+        enum: [lastName, firstName]
+        default: lastName
+    UserSort:
+      name: sort
+      in: query
+      description: Поле сортировки пользователей (по умолчанию `createdAt`)
+      schema:
+        type: string
+        enum: [createdAt, fullName, email]
+        default: createdAt
+    LoanSort:
+      name: sort
+      in: query
+      description: Поле сортировки выдач (по умолчанию `issuedAt`)
+      schema:
+        type: string
+        enum: [issuedAt, dueAt, returnedAt]
+        default: issuedAt
+    LoanStatusFilter:
+      name: status
+      in: query
+      description: Фильтр выдач (`overdue` — активные с истёкшим сроком)
+      schema:
+        type: string
+        enum: [active, returned, overdue]
+    ReservationStatusFilter:
+      name: status
+      in: query
+      description: Фильтр статуса броней
+      schema:
+        type: string
+        enum: [active, fulfilled, cancelled, expired]
+
+  responses:
+    BadRequest:
+      description: Ошибка валидации или некорректный запрос (VALIDATION_ERROR, INVALID_REFERENCE, INVALID_DUE_DATE, INVALID_CURRENT_PASSWORD)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Требуется аутентификация, токен отсутствует/просрочен/недействителен (UNAUTHORIZED)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Недостаточно прав, чужой ресурс или пользователь заблокирован (FORBIDDEN, USER_BLOCKED)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Ресурс не найден (NOT_FOUND)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Превышен лимит запросов (TOO_MANY_REQUESTS); заголовок Retry-After содержит секунды до повтора
+      headers:
+        Retry-After:
+          description: Секунды до следующей попытки
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: База данных недоступна (SERVICE_UNAVAILABLE)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ValidationIssue:
+      type: object
+      required: [path, message]
+      properties:
+        path:
+          type: string
+          examples: ['title']
+        message:
+          type: string
+          examples: ['Title is required']
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details, requestId]
+          properties:
+            code:
+              type: string
+              description: Машинный код ошибки (см. словарь ошибок в docs/requirements.md)
+              examples: [VALIDATION_ERROR]
+            message:
+              type: string
+              description: Человекочитаемое сообщение на русском языке
+            details:
+              type: array
+              description: Детали валидации; для ошибок, не связанных с полями, — пустой массив
+              items:
+                $ref: '#/components/schemas/ValidationIssue'
+            requestId:
+              type: string
+              description: Идентификатор запроса (совпадает с X-Request-Id)
+
+    PageMeta:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+
+    Health:
+      type: object
+      required: [status, db, version, timestamp]
+      properties:
+        status:
+          type: string
+          const: ok
+        db:
+          type: string
+          const: up
+        version:
+          type: string
+          examples: ['0.1.0']
+        timestamp:
+          type: string
+          format: date-time
+
+    Phone:
+      type: [string, 'null']
+      maxLength: 20
+      pattern: '^[0-9+()\-\s]{7,20}$'
+      examples: ['+375291234567']
+
+    User:
+      type: object
+      required: [id, email, fullName, phone, role, isActive, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        phone:
+          $ref: '#/components/schemas/Phone'
+        role:
+          type: string
+          enum: [reader, admin]
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UserSummary:
+      type: object
+      required: [id, fullName, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        email:
+          type: string
+          format: email
+
+    UserDetails:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          required:
+            - activeLoansCount
+            - overdueLoansCount
+            - activeReservationsCount
+            - activeLoans
+            - activeReservations
+          properties:
+            activeLoansCount:
+              type: integer
+              minimum: 0
+            overdueLoansCount:
+              type: integer
+              minimum: 0
+            activeReservationsCount:
+              type: integer
+              minimum: 0
+            activeLoans:
+              type: array
+              items:
+                $ref: '#/components/schemas/Loan'
+            activeReservations:
+              type: array
+              items:
+                $ref: '#/components/schemas/Reservation'
+
+    RegisterInput:
+      type: object
+      required: [email, password, fullName]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: '^(?=.*[A-Za-z])(?=.*\d).{8,128}$'
+          description: Минимум 8 символов, хотя бы одна латинская буква и одна цифра
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          $ref: '#/components/schemas/Phone'
+
+    LoginInput:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    AuthData:
+      type: object
+      required: [accessToken, user]
+      properties:
+        accessToken:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+
+    AuthEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/AuthData'
+
+    AccessTokenEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [accessToken]
+          properties:
+            accessToken:
+              type: string
+
+    CreateUserInput:
+      type: object
+      required: [email, password, fullName]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: '^(?=.*[A-Za-z])(?=.*\d).{8,128}$'
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          $ref: '#/components/schemas/Phone'
+        role:
+          type: string
+          enum: [reader, admin]
+          default: reader
+
+    UpdateMeInput:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          $ref: '#/components/schemas/Phone'
+
+    UpdateUserInput:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        fullName:
+          type: string
+          minLength: 1
+          maxLength: 150
+        phone:
+          $ref: '#/components/schemas/Phone'
+        isActive:
+          type: boolean
+        role:
+          type: string
+          enum: [reader, admin]
+
+    ChangePasswordInput:
+      type: object
+      required: [currentPassword, newPassword]
+      additionalProperties: false
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: '^(?=.*[A-Za-z])(?=.*\d).{8,128}$'
+
+    Author:
+      type: object
+      required: [id, firstName, lastName, bio, birthYear, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        bio:
+          type: [string, 'null']
+        birthYear:
+          type: [integer, 'null']
+          minimum: 1000
+          maximum: 2100
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AuthorInput:
+      type: object
+      required: [firstName, lastName]
+      additionalProperties: false
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        bio:
+          type: [string, 'null']
+          maxLength: 5000
+        birthYear:
+          type: [integer, 'null']
+          minimum: 1000
+          maximum: 2100
+
+    BookSummary:
+      type: object
+      required: [id, title, publicationYear, coverUrl]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        publicationYear:
+          type: [integer, 'null']
+        coverUrl:
+          type: [string, 'null']
+
+    AuthorDetails:
+      allOf:
+        - $ref: '#/components/schemas/Author'
+        - type: object
+          required: [books]
+          properties:
+            books:
+              type: array
+              items:
+                $ref: '#/components/schemas/BookSummary'
+
+    Genre:
+      type: object
+      required: [id, name, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    GenreInput:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+
+    BookInput:
+      type: object
+      required: [title, authorIds]
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        isbn:
+          type: [string, 'null']
+          maxLength: 17
+          pattern: '^[0-9Xx\-\s]*$'
+          description: ISBN-10/13 (дефисы и пробелы допускаются и удаляются сервером; X приводится к верхнему регистру)
+        description:
+          type: [string, 'null']
+          maxLength: 5000
+        publicationYear:
+          type: [integer, 'null']
+          minimum: 1000
+          description: Год публикации; прикладная проверка — не больше текущего года + 1
+        publisher:
+          type: [string, 'null']
+          maxLength: 150
+        genreId:
+          type: [string, 'null']
+          format: uuid
+        coverUrl:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        authorIds:
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+
+    Book:
+      type: object
+      required:
+        - id
+        - title
+        - isbn
+        - description
+        - publicationYear
+        - publisher
+        - genre
+        - coverUrl
+        - authors
+        - availableCopies
+        - totalCopies
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        isbn:
+          type: [string, 'null']
+        description:
+          type: [string, 'null']
+        publicationYear:
+          type: [integer, 'null']
+        publisher:
+          type: [string, 'null']
+        genre:
+          oneOf:
+            - $ref: '#/components/schemas/Genre'
+            - type: 'null'
+        coverUrl:
+          type: [string, 'null']
+        authors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Author'
+        availableCopies:
+          type: integer
+          minimum: 0
+        totalCopies:
+          type: integer
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Copy:
+      type: object
+      required: [id, bookId, inventoryNumber, status, condition, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookId:
+          type: string
+          format: uuid
+        inventoryNumber:
+          type: string
+        status:
+          type: string
+          enum: [available, loaned, written_off]
+        condition:
+          type: string
+          enum: [new, good, fair, poor]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CopyInput:
+      type: object
+      required: [inventoryNumber]
+      additionalProperties: false
+      properties:
+        inventoryNumber:
+          type: string
+          minLength: 1
+          maxLength: 50
+        condition:
+          type: string
+          enum: [new, good, fair, poor]
+          default: good
+
+    CopyUpdateInput:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        inventoryNumber:
+          type: string
+          minLength: 1
+          maxLength: 50
+        condition:
+          type: string
+          enum: [new, good, fair, poor]
+        status:
+          type: string
+          enum: [available, written_off]
+          description: Ручная смена статуса; статус `loaned` устанавливается только выдачей
+
+    CopySummary:
+      type: object
+      required: [id, inventoryNumber]
+      properties:
+        id:
+          type: string
+          format: uuid
+        inventoryNumber:
+          type: string
+
+    LoanInput:
+      type: object
+      required: [copyId, readerId]
+      additionalProperties: false
+      properties:
+        copyId:
+          type: string
+          format: uuid
+        readerId:
+          type: string
+          format: uuid
+        dueAt:
+          type: string
+          format: date-time
+          description: Срок возврата; если не указан — now() + 14 дней; допустимый диапазон — (now; now + 60 дней]
+
+    Loan:
+      type: object
+      required:
+        - id
+        - copyId
+        - readerId
+        - issuedBy
+        - issuedAt
+        - dueAt
+        - returnedAt
+        - renewedCount
+        - status
+        - isOverdue
+        - notes
+        - copy
+        - book
+        - reader
+      properties:
+        id:
+          type: string
+          format: uuid
+        copyId:
+          type: string
+          format: uuid
+        readerId:
+          type: string
+          format: uuid
+        issuedBy:
+          type: string
+          format: uuid
+        issuedAt:
+          type: string
+          format: date-time
+        dueAt:
+          type: string
+          format: date-time
+        returnedAt:
+          type: [string, 'null']
+          format: date-time
+        renewedCount:
+          type: integer
+          enum: [0, 1]
+        status:
+          type: string
+          enum: [active, returned]
+        isOverdue:
+          type: boolean
+          description: Вычисляется как status = active AND due_at < now()
+        notes:
+          type: [string, 'null']
+        copy:
+          $ref: '#/components/schemas/CopySummary'
+        book:
+          $ref: '#/components/schemas/BookSummary'
+        reader:
+          $ref: '#/components/schemas/UserSummary'
+
+    ReservationInput:
+      type: object
+      required: [bookId]
+      additionalProperties: false
+      properties:
+        bookId:
+          type: string
+          format: uuid
+
+    Reservation:
+      type: object
+      required:
+        - id
+        - bookId
+        - readerId
+        - fulfilledLoanId
+        - status
+        - createdAt
+        - expiresAt
+        - readyForPickup
+        - book
+        - reader
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookId:
+          type: string
+          format: uuid
+        readerId:
+          type: string
+          format: uuid
+        fulfilledLoanId:
+          type: [string, 'null']
+          format: uuid
+        status:
+          type: string
+          enum: [active, fulfilled, cancelled, expired]
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        readyForPickup:
+          type: boolean
+          description: true, если бронь активна, не истекла и у книги есть хотя бы один доступный экземпляр
+        book:
+          $ref: '#/components/schemas/BookSummary'
+        reader:
+          $ref: '#/components/schemas/UserSummary'
+
+    ReportSummary:
+      type: object
+      required:
+        - books
+        - copies
+        - availableCopies
+        - readers
+        - activeLoans
+        - overdueLoans
+        - activeReservations
+        - returnedThisMonth
+      properties:
+        books:
+          type: integer
+          minimum: 0
+        copies:
+          type: integer
+          minimum: 0
+        availableCopies:
+          type: integer
+          minimum: 0
+        readers:
+          type: integer
+          minimum: 0
+        activeLoans:
+          type: integer
+          minimum: 0
+        overdueLoans:
+          type: integer
+          minimum: 0
+        activeReservations:
+          type: integer
+          minimum: 0
+        returnedThisMonth:
+          type: integer
+          minimum: 0
+
+    UserEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/User'
+
+    UserDetailsEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/UserDetails'
+
+    AuthorEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Author'
+
+    AuthorDetailsEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/AuthorDetails'
+
+    GenreEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Genre'
+
+    GenreListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Genre'
+
+    BookEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Book'
+
+    CopyEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Copy'
+
+    CopyListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Copy'
+
+    LoanEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Loan'
+
+    ReservationEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Reservation'
+
+    ReportEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/ReportSummary'
+
+    UserListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    AuthorListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Author'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    BookListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Book'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    LoanListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Loan'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    ReservationListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reservation'
+        meta:
+          $ref: '#/components/schemas/PageMeta'

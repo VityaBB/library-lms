@@ -1,0 +1,22 @@
+{
+  "name": "library-lms-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright E2E-тесты Library LMS",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "report": "playwright show-report",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

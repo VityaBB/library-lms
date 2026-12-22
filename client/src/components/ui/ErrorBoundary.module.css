@@ -1,0 +1,20 @@
+.fallback {
+  max-width: 560px;
+  margin: var(--space-7) auto;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  text-align: center;
+}
+
+.title {
+  margin-bottom: var(--space-3);
+  font-family: var(--font-family-serif);
+  font-size: 1.6rem;
+}
+
+.text {
+  margin-bottom: var(--space-4);
+  color: var(--color-text-muted);
+}

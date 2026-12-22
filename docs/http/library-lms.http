@@ -1,0 +1,270 @@
+# Library LMS API — коллекция запросов для VS Code REST Client (T1.4)
+# Расширение: humao.rest-client. Откройте файл в VS Code и нажимайте "Send Request".
+# Токены подставляются из ответов loginAdmin/loginReader (выполните их первыми).
+# После seed (T6.6) доступны демо-аккаунты: admin@library.local и reader1@library.local
+# с паролем bubich1234 (SEED_ADMIN_PASSWORD); не используйте их в реальной эксплуатации.
+
+@baseUrl = http://localhost:4000/api
+@adminEmail = admin@library.local
+@adminPassword = bubich1234
+@readerEmail = reader1@library.local
+@readerPassword = bubich1234
+
+### 1. Health
+GET {{baseUrl}}/health
+
+### 2. Регистрация нового читателя (уникальный email)
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "new.reader@example.com",
+  "password": "Reader12345",
+  "fullName": "Новый Читатель",
+  "phone": "+375291112233"
+}
+
+### 3. Вход администратора
+# @name loginAdmin
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{adminEmail}}",
+  "password": "{{adminPassword}}"
+}
+
+### 4. Вход читателя
+# @name loginReader
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{readerEmail}}",
+  "password": "{{readerPassword}}"
+}
+
+### Переменные токенов из ответов выше
+@adminToken = {{loginAdmin.response.body.data.accessToken}}
+@readerToken = {{loginReader.response.body.data.accessToken}}
+
+### 5. Обновление access-токена (использует cookie refresh_token из cookie jar)
+POST {{baseUrl}}/auth/refresh
+
+### 6. Текущий пользователь (читатель)
+GET {{baseUrl}}/users/me
+Authorization: Bearer {{readerToken}}
+
+### 7. Изменить свой профиль
+PATCH {{baseUrl}}/users/me
+Authorization: Bearer {{readerToken}}
+Content-Type: application/json
+
+{
+  "phone": "+375291112244"
+}
+
+### 8. Смена пароля (пример; не запускать без необходимости)
+POST {{baseUrl}}/users/me/password
+Authorization: Bearer {{readerToken}}
+Content-Type: application/json
+
+{
+  "currentPassword": "{{readerPassword}}",
+  "newPassword": "Reader123456"
+}
+
+### 9. Список пользователей (admin)
+GET {{baseUrl}}/users?role=reader&isActive=true&page=1&limit=20&sort=createdAt&order=desc
+Authorization: Bearer {{adminToken}}
+
+### 10. Создать пользователя (admin)
+# @name createUser
+POST {{baseUrl}}/users
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "email": "librarian2@library.local",
+  "password": "Librarian12345",
+  "fullName": "Второй Библиотекарь",
+  "role": "admin"
+}
+
+### 11. Карточка пользователя (admin, подставьте id)
+GET {{baseUrl}}/users/{{createUser.response.body.data.id}}
+Authorization: Bearer {{adminToken}}
+
+### 12. Блокировка пользователя (admin; подставьте id)
+PATCH {{baseUrl}}/users/{{createUser.response.body.data.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "isActive": false
+}
+
+### 13. Список авторов
+GET {{baseUrl}}/authors?q=Толстой&page=1&limit=20&sort=lastName&order=asc
+
+### 14. Создать автора (admin)
+# @name createAuthor
+POST {{baseUrl}}/authors
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "firstName": "Лев",
+  "lastName": "Толстой",
+  "bio": "Русский писатель и мыслитель.",
+  "birthYear": 1828
+}
+
+### 15. Автор и его книги
+GET {{baseUrl}}/authors/{{createAuthor.response.body.data.id}}
+
+### 16. Обновить автора (admin)
+PUT {{baseUrl}}/authors/{{createAuthor.response.body.data.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "firstName": "Лев",
+  "lastName": "Толстой",
+  "bio": "Русский писатель, классик мировой литературы.",
+  "birthYear": 1828
+}
+
+### 17. Список жанров
+GET {{baseUrl}}/genres
+
+### 18. Создать жанр (admin)
+# @name createGenre
+POST {{baseUrl}}/genres
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "name": "Классическая литература"
+}
+
+### 19. Каталог книг: поиск, фильтры, сортировка, пагинация
+GET {{baseUrl}}/books?q=война&available=true&page=1&limit=20&sort=title&order=asc
+
+### 20. Создать книгу (admin)
+# @name createBook
+POST {{baseUrl}}/books
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "title": "Война и мир",
+  "isbn": "978-5-17-118462-7",
+  "description": "Роман-эпопея Льва Толстого.",
+  "publicationYear": 1869,
+  "publisher": "АСТ",
+  "genreId": "{{createGenre.response.body.data.id}}",
+  "coverUrl": "https://example.org/covers/war-and-peace.jpg",
+  "authorIds": ["{{createAuthor.response.body.data.id}}"]
+}
+
+### 21. Карточка книги
+GET {{baseUrl}}/books/{{createBook.response.body.data.id}}
+
+### 22. Обновить книгу (admin)
+PUT {{baseUrl}}/books/{{createBook.response.body.data.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "title": "Война и мир. Том 1",
+  "isbn": "978-5-17-118462-7",
+  "description": "Роман-эпопея Льва Толстого.",
+  "publicationYear": 1869,
+  "publisher": "АСТ",
+  "genreId": "{{createGenre.response.body.data.id}}",
+  "coverUrl": "https://example.org/covers/war-and-peace.jpg",
+  "authorIds": ["{{createAuthor.response.body.data.id}}"]
+}
+
+### 23. Экземпляры книги (admin)
+GET {{baseUrl}}/books/{{createBook.response.body.data.id}}/copies
+Authorization: Bearer {{adminToken}}
+
+### 24. Добавить экземпляр (admin)
+# @name createCopy
+POST {{baseUrl}}/books/{{createBook.response.body.data.id}}/copies
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "inventoryNumber": "INV-000001",
+  "condition": "good"
+}
+
+### 25. Изменить экземпляр (admin; списание/возврат в оборот)
+PATCH {{baseUrl}}/copies/{{createCopy.response.body.data.id}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "condition": "fair"
+}
+
+### 26. Все выдачи (admin), фильтр просрочек
+GET {{baseUrl}}/loans?status=overdue&page=1&limit=20&sort=dueAt&order=asc
+Authorization: Bearer {{adminToken}}
+
+### 27. Оформить выдачу (admin; readerId — id читателя из шага 9 или 10)
+# @name issueLoan
+POST {{baseUrl}}/loans
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "copyId": "{{createCopy.response.body.data.id}}",
+  "readerId": "{{loginReader.response.body.data.user.id}}"
+}
+
+### 28. Мои выдачи (читатель)
+GET {{baseUrl}}/loans/my?status=active&page=1&limit=20
+Authorization: Bearer {{readerToken}}
+
+### 29. Продлить выдачу (читатель-владелец)
+POST {{baseUrl}}/loans/{{issueLoan.response.body.data.id}}/renew
+Authorization: Bearer {{readerToken}}
+
+### 30. Вернуть экземпляр (admin)
+POST {{baseUrl}}/loans/{{issueLoan.response.body.data.id}}/return
+Authorization: Bearer {{adminToken}}
+
+### 31. Список броней (admin)
+GET {{baseUrl}}/reservations?status=active&page=1&limit=20
+Authorization: Bearer {{adminToken}}
+
+### 32. Создать бронь (читатель; требуется книга без доступных экземпляров)
+POST {{baseUrl}}/reservations
+Authorization: Bearer {{readerToken}}
+Content-Type: application/json
+
+{
+  "bookId": "{{createBook.response.body.data.id}}"
+}
+
+### 33. Мои брони (читатель)
+GET {{baseUrl}}/reservations/my?status=active&page=1&limit=20
+Authorization: Bearer {{readerToken}}
+
+### 34. Сводка дашборда (admin)
+GET {{baseUrl}}/reports/summary
+Authorization: Bearer {{adminToken}}
+
+### 35. Выход (отзывает refresh-токен и очищает cookie)
+POST {{baseUrl}}/auth/logout
+
+### 36. Проверка ошибки: неизвестный маршрут (404 NOT_FOUND)
+GET {{baseUrl}}/unknown
+
+### 37. Проверка ошибки: доступ читателя к админ-эндпоинту (403 FORBIDDEN)
+GET {{baseUrl}}/reports/summary
+Authorization: Bearer {{readerToken}}
