@@ -16,7 +16,7 @@ The application covers the daily work of a library:
 - **Reservations:** queue when no copy is available (7-day reservation, automatic closing when the book is issued).
 - **Reader cabinet:** active loans, reservations and profile.
 - **Admin panel:** dashboard with summary statistics, overdue list, management of books, copies, readers, loans and reservations.
-- **Security:** JWT access token + opaque refresh token in an `httpOnly` cookie, argon2id password hashing, `reader` / `admin` roles, rate limiting, audit of key actions.
+- **Security:** JWT access token + opaque refresh token in an `httpOnly` cookie, argon2id password hashing, `reader` / `admin` roles, rate limiting and security headers.
 
 ## Tech stack
 
@@ -47,12 +47,12 @@ The backend is organized by domain modules (`*.routes.ts`, `*.controller.ts`, `*
 
 ## Security
 
-- Short-lived access JWT (15 minutes); refresh token (7 days) is an opaque random value stored **hashed** (SHA-256) in the database and sent only in an `httpOnly` cookie.
-- Refresh-token rotation: reusing a revoked token revokes all user sessions; logout revokes the current refresh token.
-- argon2id password hashing, account lockout after repeated failed logins, password change / reset flows.
+- Short-lived access JWT (15 minutes, HS256 with issuer and audience checks); refresh token (7 days) is an opaque random value stored **hashed** (SHA-256) in the database and sent only in an `httpOnly`, `SameSite=Lax` cookie (`Secure` behind HTTPS).
+- Refresh-token rotation: reusing an already revoked or concurrently used refresh token revokes all user sessions; logout revokes the current refresh token; blocked users (`is_active = false`) lose access and active sessions.
+- argon2id password hashing with OWASP-recommended parameters.
 - Role-based access (`reader`, `admin`) plus ownership checks on user-owned resources.
 - Per-IP and per-endpoint rate limits, Helmet, CORS allow-list, strict CSP and security headers on the nginx side.
-- Unified `application/problem+json` error format (RFC 9457), structured JSON logging with request IDs, `zod` validation on both server and client.
+- Unified JSON error envelope (`{ "error": { "code", "message", "details", "requestId" } }`), structured JSON logging with request IDs, `zod` validation on both server and client.
 - `npm audit --audit-level=high`: no high / critical findings at the time of the audit (see `docs/security-audit.md`).
 
 ## Testing and quality
